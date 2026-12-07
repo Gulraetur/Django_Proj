@@ -7,8 +7,9 @@ export const useAuthStore = defineStore('auth', () => {
   const token = ref(localStorage.getItem('access_token') || null)
 
   const isAuthenticated = computed(() => !!token.value)
-  const isCustomer = computed(() => user.value?.client_profile !== undefined && user.value?.client_profile !== null)
-  const isExecutor = computed(() => user.value?.executor_profile !== undefined && user.value?.executor_profile !== null)
+  const isCustomer = computed(() => user.value?.role === 'customer')
+  const isExecutor = computed(() => user.value?.role === 'executor')
+  const isModerator = computed(() => user.value?.role === 'moderator')
 
   async function login(username, password) {
     const response = await apiLogin(username, password)
@@ -32,12 +33,8 @@ export const useAuthStore = defineStore('auth', () => {
       user.value = response.data
     } catch (error) {
       console.error('Ошибка загрузки профиля:', error)
-      // если ошибка 401 – токен недействителен
-      if (error.response?.status === 401) {
-        logout()
-      } else {
-        user.value = null
-      }
+      if (error.response?.status === 401) logout()
+      else user.value = null
     }
   }
 
@@ -53,10 +50,5 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = response.data
   }
 
-  // При инициализации хранилища сразу загружаем пользователя, если есть токен
-  // Это можно сделать с помощью эффекта, но проще вызвать fetchUser() в App.vue
-  // Для автоматического вызова при создании стора используем инициализацию:
-  // Но лучше вызывать в App.vue, чтобы контролировать порядок.
-
-  return { user, token, isAuthenticated, isCustomer, isExecutor, login, register, fetchUser, logout, updateUser }
+  return { user, token, isAuthenticated, isCustomer, isExecutor, isModerator, login, register, fetchUser, logout, updateUser }
 })

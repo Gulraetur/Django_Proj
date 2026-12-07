@@ -11,20 +11,17 @@ const routes = [
   { path: '/tasks/:id/edit', component: () => import('@/views/TaskEditView.vue') },
   { path: '/profile', component: () => import('@/views/ProfileView.vue') },
   { path: '/feedback', component: () => import('@/views/FeedbackView.vue') },
+  { path: '/moderation', component: () => import('@/views/ModerationView.vue'), meta: { moderatorOnly: true } },
 ]
 
-const router = createRouter({
-  history: createWebHistory(),
-  routes,
-})
+const router = createRouter({ history: createWebHistory(), routes })
 
-router.beforeEach((to, from, next) => {
+router.beforeEach(async (to) => {
   const auth = useAuthStore()
-  if (to.path !== '/login' && to.path !== '/register' && !auth.isAuthenticated) {
-    next('/login')
-  } else {
-    next()
-  }
+  if (to.path !== '/login' && to.path !== '/register' && !auth.isAuthenticated) return '/login'
+  if (auth.isAuthenticated && !auth.user) await auth.fetchUser()
+  if (to.meta.moderatorOnly && auth.user?.role !== 'moderator') return '/'
+  return true
 })
 
 export default router
