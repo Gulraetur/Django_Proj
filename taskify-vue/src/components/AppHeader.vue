@@ -3,7 +3,9 @@
     <div class="container-fluid d-flex justify-content-between align-items-center py-2">
       <router-link class="navbar-brand h1 mb-0" to="/">Taskify</router-link>
       <div v-if="authStore.isAuthenticated">
-        <span class="me-2">{{ authStore.user?.username || 'Пользователь' }}</span>
+        <router-link to="/profile" class="me-2 text-decoration-none">
+          {{ authStore.user?.full_name || authStore.user?.username || 'Пользователь' }}
+        </router-link>
         <button class="btn btn-outline-secondary btn-sm" @click="logout">Выйти</button>
       </div>
       <div v-else>

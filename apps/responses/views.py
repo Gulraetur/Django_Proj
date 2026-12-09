@@ -1,30 +1,38 @@
-from rest_framework import generics, permissions
-from rest_framework.exceptions import PermissionDenied
 from django.shortcuts import get_object_or_404
+from rest_framework import generics, permissions, status, views
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.response import Response
 
-from .models import Response
-from .serializers import ResponseSerializer
 from apps.tasks.models import Task
 from apps.tasks.services import assign_executor
+from apps.users.models import ExecutorProfile
+from .models import Response as TaskResponse
+from .serializers import ResponseSerializer
 
 
 class ResponseCreateView(generics.CreateAPIView):
+    """Отклик на опубликованную задачу. Доступен любому авторизованному пользователю."""
+
     serializer_class = ResponseSerializer
     permission_classes = [permissions.IsAuthenticated]
 
     def perform_create(self, serializer):
         task = get_object_or_404(Task, id=self.kwargs['task_id'])
-        if not hasattr(self.request.user, 'executor_profile'):
-            raise PermissionDenied("Только исполнитель может откликаться")
-        if task.status != 'search':
-            raise PermissionDenied("Откликаться можно только на опубликованные задачи")
-        if task.status == 'draft':
-            raise PermissionDenied("Черновик не доступен для откликов")
-        if task.client == self.request.user:
+        user = self.request.user
+
+        if getattr(user, 'role', None) != 'executor':
+            raise PermissionDenied("Откликаться на задачи может только исполнитель")
+        if task.client_id == user.id:
             raise PermissionDenied("Нельзя откликаться на свою задачу")
-        if Response.objects.filter(task=task, executor=self.request.user).exists():
+        if task.status != 'search':
+            raise PermissionDenied("Откликаться можно только на задачи в поиске исполнителя")
+        if TaskResponse.objects.filter(task=task, executor=user).exists():
             raise PermissionDenied("Вы уже откликнулись на эту задачу")
-        serializer.save(task=task, executor=self.request.user, status='pending')
+
+        # Пользователь может быть и заказчиком, и исполнителем: профиль
+        # исполнителя создаётся при первом отклике автоматически.
+        ExecutorProfile.objects.get_or_create(user=user)
+        serializer.save(task=task, executor=user, status='pending')
 
 
 class MyResponsesView(generics.ListAPIView):
@@ -32,7 +40,12 @@ class MyResponsesView(generics.ListAPIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
-        return Response.objects.filter(executor=self.request.user).select_related('task')
+        return (
+            TaskResponse.objects
+            .filter(executor=self.request.user)
+            .select_related('task', 'executor')
+            .order_by('-created_at')
+        )
 
 
 class TaskResponsesView(generics.ListAPIView):
@@ -41,28 +54,66 @@ class TaskResponsesView(generics.ListAPIView):
 
     def get_queryset(self):
         task = get_object_or_404(Task, id=self.kwargs['task_id'])
-        if task.client != self.request.user:
+        user = self.request.user
+        is_moderator = user.is_superuser or getattr(user, 'role', None) == 'moderator'
+        if task.client_id != user.id and not is_moderator:
             raise PermissionDenied("Вы не можете просматривать отклики на эту задачу")
-        return Response.objects.filter(task=task)
+        return (
+            TaskResponse.objects
+            .filter(task=task)
+            .select_related('task', 'executor')
+            .order_by('created_at')
+        )
 
 
-class ResponseAcceptRejectView(generics.UpdateAPIView):
-    queryset = Response.objects.all()
-    serializer_class = ResponseSerializer
+class ResponseAcceptRejectView(views.APIView):
+    """Заказчик принимает отклик (назначает исполнителя) или отклоняет его."""
+
     permission_classes = [permissions.IsAuthenticated]
 
-    def perform_update(self, serializer):
-        response = self.get_object()
-        task = response.task
-        if task.client != self.request.user:
+    def patch(self, request, pk):
+        return self._handle(request, pk)
+
+    def put(self, request, pk):
+        return self._handle(request, pk)
+
+    def _handle(self, request, pk):
+        task_response = get_object_or_404(
+            TaskResponse.objects.select_related('task', 'executor'), pk=pk,
+        )
+        task = task_response.task
+
+        if task.client_id != request.user.id:
             raise PermissionDenied("Вы не можете управлять этим откликом")
         if task.status != 'search':
-            raise PermissionDenied("Нельзя принимать отклики в текущем статусе")
-        action = self.request.data.get('action')
+            return Response(
+                {'detail': 'Управлять откликами можно только на этапе поиска исполнителя'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        action = (request.data.get('action') or '').strip().lower()
         if action == 'accept':
-            assign_executor(task, response.executor, self.request.user)
-        elif action == 'reject':
-            response.status = 'rejected'
-            response.save(update_fields=('status',))
-        else:
-            raise PermissionDenied("Неверное действие")
+            if task_response.status == 'rejected':
+                return Response({'detail': 'Нельзя принять отклонённый отклик'}, status=status.HTTP_400_BAD_REQUEST)
+            assign_executor(task, task_response.executor, request.user)
+            return Response(
+                {
+                    'detail': f'Исполнитель {task_response.executor.username} назначен на задачу',
+                    'task_status': 'work',
+                    'response_status': 'accepted',
+                },
+                status=status.HTTP_200_OK,
+            )
+        if action == 'reject':
+            if task_response.status == 'accepted':
+                return Response({'detail': 'Нельзя отклонить принятый отклик'}, status=status.HTTP_400_BAD_REQUEST)
+            task_response.status = 'rejected'
+            task_response.save(update_fields=('status',))
+            return Response(
+                {'detail': 'Отклик отклонён', 'task_status': task.status, 'response_status': 'rejected'},
+                status=status.HTTP_200_OK,
+            )
+        return Response(
+            {'detail': 'Неверное действие. Используйте accept или reject.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )

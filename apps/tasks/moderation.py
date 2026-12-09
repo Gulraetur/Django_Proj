@@ -30,33 +30,50 @@ class DisputeResolveSerializer(serializers.Serializer):
 
 
 class OpenDisputeView(views.APIView):
+    """Открыть спор может любой участник задачи (заказчик или исполнитель)."""
+
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, task_id):
         serializer = DisputeOpenSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        task = get_object_or_404(Task, pk=task_id)
 
-        if request.user.pk not in (task.client_id, task.executor_id):
-            raise PermissionDenied('Открыть спор могут только заказчик или исполнитель этой задачи.')
-        if task.status not in ('work', 'review'):
-            return Response({'detail': 'Спор можно открыть только по задаче в работе или на приёмке.'}, status=status.HTTP_400_BAD_REQUEST)
-        if hasattr(task, 'dispute'):
-            return Response({'detail': 'По этой задаче уже создан спор.'}, status=status.HTTP_409_CONFLICT)
+        with transaction.atomic():
+            task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
 
-        old_status = task.status
-        reason = serializer.validated_data['reason']
-        task.status = 'dispute'
-        task.save(update_fields=('status', 'updated_at'))
-        TaskHistory.objects.create(
-            task=task,
-            from_status=old_status,
-            to_status='dispute',
-            changed_by=request.user,
-            comment=f'Открыт спор: {reason}',
+            if request.user.pk not in (task.client_id, task.executor_id):
+                raise PermissionDenied('Открыть спор могут только заказчик или исполнитель этой задачи.')
+            if task.disputes.filter(status='open').exists():
+                return Response({'detail': 'По этой задаче уже есть открытый спор.'}, status=status.HTTP_409_CONFLICT)
+            if task.status not in ('work', 'review'):
+                return Response(
+                    {'detail': 'Спор можно открыть только по задаче в работе или на приёмке.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            old_status = task.status
+            reason = serializer.validated_data['reason']
+            task.status = 'dispute'
+            task.save(update_fields=('status', 'updated_at'))
+            TaskHistory.objects.create(
+                task=task,
+                from_status=old_status,
+                to_status='dispute',
+                changed_by=request.user,
+                comment=f'Открыт спор: {reason}',
+            )
+            dispute = Dispute.objects.create(task=task, opened_by=request.user, reason=reason)
+
+        return Response(
+            {
+                'id': dispute.id,
+                'status': dispute.status,
+                'task_id': task.id,
+                'task_status': task.status,
+                'detail': 'Спор передан модераторам.',
+            },
+            status=status.HTTP_201_CREATED,
         )
-        dispute = Dispute.objects.create(task=task, opened_by=request.user, reason=reason)
-        return Response({'id': dispute.id, 'status': dispute.status, 'detail': 'Спор передан модераторам.'}, status=status.HTTP_201_CREATED)
 
 
 class DisputeListView(views.APIView):
@@ -75,7 +92,9 @@ class DisputeListView(views.APIView):
             'task_title': dispute.task.title,
             'task_status': dispute.task.status,
             'client': dispute.task.client.username,
+            'client_id': dispute.task.client_id,
             'executor': dispute.task.executor.username if dispute.task.executor else None,
+            'executor_id': dispute.task.executor_id,
             'opened_by': dispute.opened_by.username if dispute.opened_by else None,
             'reason': dispute.reason,
             'status': dispute.status,
@@ -93,7 +112,9 @@ class ResolveDisputeView(views.APIView):
         serializer = DisputeResolveSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         with transaction.atomic():
-            dispute = get_object_or_404(Dispute.objects.select_for_update().select_related('task'), pk=dispute_id)
+            dispute = get_object_or_404(
+                Dispute.objects.select_for_update().select_related('task'), pk=dispute_id,
+            )
             if dispute.status != 'open':
                 return Response({'detail': 'Этот спор уже решён.'}, status=status.HTTP_409_CONFLICT)
             task = Task.objects.select_for_update().get(pk=dispute.task_id)

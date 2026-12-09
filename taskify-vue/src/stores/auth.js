@@ -10,6 +10,14 @@ export const useAuthStore = defineStore('auth', () => {
   const isCustomer = computed(() => user.value?.role === 'customer')
   const isExecutor = computed(() => user.value?.role === 'executor')
   const isModerator = computed(() => user.value?.role === 'moderator')
+  const isSuperuser = computed(() => !!user.value?.is_superuser)
+  // Строгое разделение ролей: заказчик создаёт задачи, исполнитель откликается.
+  const canCreateTask = computed(() => user.value?.role === 'customer')
+  const canRespond = computed(() => user.value?.role === 'executor')
+  // Профили отражают реальные возможности пользователя: он может быть
+  // и заказчиком, и исполнителем одновременно.
+  const hasClientProfile = computed(() => !!user.value?.client_profile)
+  const hasExecutorProfile = computed(() => !!user.value?.executor_profile)
 
   async function login(username, password) {
     const response = await apiLogin(username, password)
@@ -50,5 +58,22 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = response.data
   }
 
-  return { user, token, isAuthenticated, isCustomer, isExecutor, isModerator, login, register, fetchUser, logout, updateUser }
+  return {
+    user,
+    token,
+    isAuthenticated,
+    isCustomer,
+    isExecutor,
+    isModerator,
+    isSuperuser,
+    canCreateTask,
+    canRespond,
+    hasClientProfile,
+    hasExecutorProfile,
+    login,
+    register,
+    fetchUser,
+    logout,
+    updateUser,
+  }
 })

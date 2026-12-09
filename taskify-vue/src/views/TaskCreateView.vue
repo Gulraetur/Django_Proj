@@ -1,6 +1,10 @@
 <template>
   <div class="container mt-4">
-    <div class="row justify-content-center">
+    <div v-if="!canCreateTask" class="alert alert-warning">
+      Создавать задачи может только заказчик. Откликаться на задачи можно в
+      <router-link to="/catalog">каталоге</router-link>.
+    </div>
+    <div v-else class="row justify-content-center">
       <div class="col-md-8">
         <div class="card shadow-sm">
           <div class="card-body">
@@ -87,6 +91,14 @@
                 />
               </div>
 
+              <div class="form-check mb-3">
+                <input id="publishNow" v-model="publishNow" class="form-check-input" type="checkbox" />
+                <label class="form-check-label" for="publishNow">
+                  Сразу опубликовать (начать поиск исполнителя)
+                </label>
+                <div class="form-text">Если не отметить, задача сохранится как черновик.</div>
+              </div>
+
               <!-- Общая ошибка -->
               <div v-if="serverError" class="alert alert-danger">{{ serverError }}</div>
 
@@ -103,12 +115,15 @@
 </template>
 
 <script setup>
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useTasksStore } from '@/stores/tasks'
+import { useAuthStore } from '@/stores/auth'
 import { useRouter } from 'vue-router'
 
 const tasksStore = useTasksStore()
+const authStore = useAuthStore()
 const router = useRouter()
+const canCreateTask = computed(() => authStore.canCreateTask)
 
 const form = reactive({
   title: '',
@@ -126,6 +141,7 @@ const errors = reactive({
 })
 
 const serverError = ref('')
+const publishNow = ref(false)
 
 function validate() {
   let valid = true
@@ -159,6 +175,13 @@ async function submit() {
 
   try {
     const task = await tasksStore.create(form)
+    if (publishNow.value) {
+      try {
+        await tasksStore.publish(task.id)
+      } catch {
+        // Задача уже создана как черновик — опубликовать можно со страницы задачи.
+      }
+    }
     router.push(`/tasks/${task.id}`)
   } catch (e) {
     if (e.response && e.response.status === 400) {

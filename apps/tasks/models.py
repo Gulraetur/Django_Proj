@@ -82,7 +82,7 @@ class Dispute(models.Model):
         ('cancel_task', 'Отменить задачу'),
     )
 
-    task = models.OneToOneField(Task, on_delete=models.CASCADE, related_name='dispute', verbose_name='Задача')
+    task = models.ForeignKey(Task, on_delete=models.CASCADE, related_name='disputes', verbose_name='Задача')
     opened_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='opened_disputes')
     reason = models.TextField(verbose_name='Причина спора')
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='open', db_index=True)
